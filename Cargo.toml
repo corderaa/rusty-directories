@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/core", "crates/treemap", "crates/app"]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+jwalk = "0.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+] }

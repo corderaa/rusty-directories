@@ -1,0 +1,14 @@
+[package]
+name = "rusty-directories-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow.workspace = true
+egui = "0.31"
+eframe = "0.31"
+rusty-directories-core = { path = "../core" }
+rusty-directories-treemap = { path = "../treemap" }
+
+[dev-dependencies]
+tempfile = "3"
