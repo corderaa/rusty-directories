@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
 
 const PROGRESS_INTERVAL: usize = 128;
 
@@ -20,6 +21,12 @@ pub enum ScanEvent {
     Failed {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanTimings {
+    pub traversal: Duration,
+    pub tree_build: Duration,
 }
 
 trait ScanSource {
@@ -39,7 +46,7 @@ impl ScanSource for JwalkSource {
             .skip_hidden(false)
             .process_read_dir(|_, _, _, entries| {
                 for entry in entries.iter_mut().flatten() {
-                    if entry.file_type.is_symlink() || is_reparse_point(&entry.path()) {
+                    if entry.file_type.is_symlink() || entry_is_reparse_point(&entry.path()) {
                         entry.read_children_path = None;
                     }
                 }
@@ -53,6 +60,15 @@ pub fn scan_path(
     cancellation: &AtomicBool,
     events: &SyncSender<ScanEvent>,
 ) -> Result<ArenaTree, ScanError> {
+    scan_path_with_timings(root, cancellation, events).map(|(tree, _)| tree)
+}
+
+pub fn scan_path_with_timings(
+    root: impl AsRef<Path>,
+    cancellation: &AtomicBool,
+    events: &SyncSender<ScanEvent>,
+) -> Result<(ArenaTree, ScanTimings), ScanError> {
+    let traversal_started = Instant::now();
     let root = match absolute_path(root.as_ref()) {
         Ok(root) => root,
         Err(error) => {
@@ -101,7 +117,13 @@ pub fn scan_path(
             return Err(ScanError::Cancelled);
         }
         send_progress(events, entries_scanned, error_count)?;
-        return finish(records, error_count, cancellation, events);
+        return finish(
+            records,
+            error_count,
+            cancellation,
+            events,
+            traversal_started.elapsed(),
+        );
     }
 
     for entry_result in JwalkSource.entries(&root) {
@@ -156,7 +178,7 @@ pub fn scan_path(
                         continue;
                     }
                 };
-                let kind = if is_reparse_point(&path) {
+                let kind = if is_reparse_point(&metadata) {
                     NodeKind::Link
                 } else {
                     node_kind(&metadata)
@@ -178,7 +200,13 @@ pub fn scan_path(
         return Err(ScanError::Cancelled);
     }
     send_progress(events, entries_scanned, error_count)?;
-    finish(records, error_count, cancellation, events)
+    finish(
+        records,
+        error_count,
+        cancellation,
+        events,
+        traversal_started.elapsed(),
+    )
 }
 
 fn finish(
@@ -186,7 +214,9 @@ fn finish(
     error_count: u64,
     cancellation: &AtomicBool,
     events: &SyncSender<ScanEvent>,
-) -> Result<ArenaTree, ScanError> {
+    traversal_duration: Duration,
+) -> Result<(ArenaTree, ScanTimings), ScanError> {
+    let tree_build_started = Instant::now();
     let tree = match ArenaTree::from_records_cancellable(records, error_count, Some(cancellation)) {
         Ok(tree) => tree,
         Err(ScanError::Cancelled) => {
@@ -203,8 +233,15 @@ fn finish(
             return Err(error);
         }
     };
+    let tree_build = tree_build_started.elapsed();
     send_terminal(events, ScanEvent::Finished { error_count })?;
-    Ok(tree)
+    Ok((
+        tree,
+        ScanTimings {
+            traversal: traversal_duration,
+            tree_build,
+        },
+    ))
 }
 
 fn absolute_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -259,23 +296,31 @@ fn record_for(
     (record, probe.failed)
 }
 
-fn is_reparse_point(path: &Path) -> bool {
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return fs::symlink_metadata(path)
-            .map(|metadata| {
-                metadata.file_attributes()
-                    & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-                    != 0
-            })
-            .unwrap_or(false);
+        metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
     }
     #[cfg(not(windows))]
     {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn entry_is_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
         fs::symlink_metadata(path)
-            .map(|metadata| metadata.file_type().is_symlink())
+            .map(|metadata| is_reparse_point(&metadata))
             .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
     }
 }
 

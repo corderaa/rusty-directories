@@ -9,6 +9,7 @@ egui = "0.31"
 eframe = "0.31"
 rusty-directories-core = { path = "../core" }
 rusty-directories-treemap = { path = "../treemap" }
+rfd = "0.18.0"
 
 [dev-dependencies]
 tempfile = "3"
